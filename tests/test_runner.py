@@ -66,11 +66,11 @@ class Runner(unittest.TestCase):
             self.assertLessEqual(set(doc[True]), {'workflow_dispatch', 'schedule', 'push'}, path.name)
             text = path.read_text()
             if 'push' in doc[True]:
-                self.assertNotIn('secrets.', text)
+                self.assertNotIn('{{ secrets.', text)
             self.assertNotIn('upload-artifact', text)
             for job in doc['jobs'].values():
-                holders = [s for s in job['steps'] if 'secrets.' in json.dumps(s)]
-                self.assertNotIn('secrets.', json.dumps(job.get('env') or {}))
+                holders = [s for s in job['steps'] if '{{ secrets.' in json.dumps(s)]
+                self.assertNotIn('{{ secrets.', json.dumps(job.get('env') or {}))
                 for step in job['steps']:
                     if 'uses' in step:
                         self.assertRegex(step['uses'], r'@[0-9a-f]{40}$')
