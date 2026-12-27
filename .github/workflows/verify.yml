@@ -1,0 +1,82 @@
+name: verify
+# Tests one exact commit of the source repository on GitHub-hosted Linux. The jobs are defined in the source repository's own
+# workflow file, and bin/run-job.py executes their shell steps. Started by hand only: no schedule, no pull requests, no forks.
+# The public log shows one fixed line for each step. Full logs go to the private log repository. Nothing is uploaded here.
+run-name: test ${{ inputs.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit to test (40 hex characters, on a branch of the source repository)
+        required: true
+        type: string
+      jobs:
+        description: Which jobs
+        required: false
+        default: all
+        type: choice
+        options: [all, checks, container]
+
+permissions: {}
+
+concurrency:
+  group: test-${{ inputs.sha }}-${{ inputs.jobs }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      labels: ${{ steps.plan.outputs.labels }}
+      date: ${{ steps.plan.outputs.date }}
+    steps:
+      - name: Validate inputs
+        id: plan
+        env:
+          SHA: ${{ inputs.sha }}
+          JOBS: ${{ inputs.jobs }}
+        run: |
+          [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "invalid commit id"; exit 1; }
+          case "$JOBS" in all) labels='["checks","container"]' ;; checks|container) labels="[\"$JOBS\"]" ;; *) echo "unknown job"; exit 1 ;; esac
+          { echo "labels=$labels"; echo "date=$(date -u +%F)"; } >>"$GITHUB_OUTPUT"
+
+  test:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        label: ${{ fromJSON(needs.plan.outputs.labels) }}
+    env:
+      SHA: ${{ inputs.sha }}
+      LABEL: ${{ matrix.label }}
+    steps:
+      - name: Prepare
+        env:
+          SOURCE_REPO: ${{ secrets.SOURCE_REPO }}
+          SOURCE_KEY: ${{ secrets.SOURCE_KEY }}
+        run: |
+          git clone -q "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RUNNER_TEMP/runner" >/dev/null 2>&1
+          git -C "$RUNNER_TEMP/runner" checkout -q "$GITHUB_SHA" >/dev/null 2>&1
+          bash "$RUNNER_TEMP/runner/bin/fetch-source.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/job.log"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Run
+        run: |
+          python3 -m venv "$RUNNER_TEMP/rt" >/dev/null 2>&1 &&
+            "$RUNNER_TEMP/rt/bin/pip" install -q --require-hashes -r "$RUNNER_TEMP/runner/bin/requirements.txt" >/dev/null 2>&1 ||
+            { echo "runner setup failed"; exit 1; }
+          "$RUNNER_TEMP/rt/bin/python" "$RUNNER_TEMP/runner/bin/run-job.py" --workflow mam-ci.yml --job "$LABEL" --label "$LABEL" \
+            --src "$GITHUB_WORKSPACE" --log "$RUNNER_TEMP/job.log" --result "$RUNNER_TEMP/result.json" --sha "$SHA" --node 24 --python 3.12
+      - name: Store the log privately
+        if: always()
+        env:
+          LOG_REPO: ${{ secrets.LOG_REPO }}
+          LOG_KEY: ${{ secrets.LOG_KEY }}
+          RUN_DATE: ${{ needs.plan.outputs.date }}
+          RUN_KEY: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: bash "$RUNNER_TEMP/runner/bin/report-job.sh"

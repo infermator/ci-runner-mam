@@ -1,0 +1,22 @@
+name: selftest
+# Checks this repository's own scripts with an invented source. Uses no secrets.
+on:
+  push:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  selftest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Static checks and unit tests
+        run: |
+          git clone -q "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$RUNNER_TEMP/runner"
+          cd "$RUNNER_TEMP/runner"
+          git checkout -q "$GITHUB_SHA"
+          for f in bin/*.sh; do bash -n "$f"; done
+          python3 -m venv "$RUNNER_TEMP/rt"
+          "$RUNNER_TEMP/rt/bin/pip" install -q --require-hashes -r bin/requirements.txt
+          "$RUNNER_TEMP/rt/bin/python" -m unittest discover -s tests -v
